@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-TF Pro-Growth Dashboard</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900">
+
+    <div class="container mx-auto px-4 py-8">
+        <header class="mb-10 text-center">
+            <h1 class="text-4xl font-black text-indigo-900 tracking-tight">Pro-Growth TF Comparison</h1>
+            <p class="text-slate-500 mt-2 italic text-lg">Select multiple TFs to compare developmental trends</p>
+        </header>
+
+        <div class="max-w-4xl mx-auto mb-10">
+            <div class="bg-white p-6 rounded-3xl shadow-xl border border-indigo-50">
+                <label class="block text-sm font-black text-slate-700 mb-2 uppercase tracking-widest ml-1">Search & Add TFs</label>
+                <div class="flex gap-2">
+                    <input type="text" id="tfSearch" list="tfList" placeholder="Type a TF name and press Enter..." 
+                           class="flex-1 p-4 text-xl border-2 border-indigo-100 rounded-2xl outline-none focus:ring-4 focus:ring-indigo-100 transition-all">
+                    <button id="clearBtn" class="px-6 py-2 bg-slate-200 hover:bg-slate-300 rounded-2xl font-bold text-slate-700 transition-colors">Clear All</button>
+                </div>
+                <datalist id="tfList"></datalist>
+                
+                <div id="selectedChips" class="flex flex-wrap gap-2 mt-4">
+                    </div>
+            </div>
+            <p id="loadingMsg" class="text-center text-indigo-600 mt-4 font-bold animate-pulse">Connecting to GitHub...</p>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-8 mb-10">
+            <div class="lg:col-span-3 bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
+                <h2 class="text-xl font-extrabold text-slate-800 mb-6">Comparison Profile</h2>
+                <div style="height: 450px;"><canvas id="lineChart"></canvas></div>
+            </div>
+
+            <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+                <h2 class="text-xl font-bold mb-6 text-slate-800 border-b pb-4">Selected Metrics</h2>
+                <div class="overflow-y-auto max-h-[400px]">
+                    <table class="w-full text-left text-sm">
+                        <thead class="text-xs text-slate-400 uppercase">
+                            <tr>
+                                <th class="pb-2">TF</th>
+                                <th class="pb-2">Class</th>
+                                <th class="pb-2 text-right">Delta</th>
+                            </tr>
+                        </thead>
+                        <tbody id="metricsTableBody" class="font-medium">
+                            </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
+            <h2 class="text-xl font-bold mb-6 text-slate-800">Population Heatmap (Red: Down | Green: Up)</h2>
+            <div id="heatmap" style="height: 600px;"></div>
+        </div>
+    </div>
+
+    <script>
+        const GITHUB_URL = "https://raw.githubusercontent.com/mano2991/Test_DATA/main/TF_ProGrowth_Shift_Categories.csv";
+        
+        let tfData = [];
+        let selectedTFs = []; // Stores the full objects of selected TFs
+        let chart = null;
+        const embStages = ['E11', 'E12', 'E13', 'E14', 'E116', 'E18'];
+        const allStages = [...embStages, 'P0', 'Adult'];
+
+        // Category Color Mapping
+        const catColors = {
+            "Embryo Peak": "#10b981",         // Green
+            "Embryo Specific": "#059669",     // Dark Green
+            "Adult Peak": "#ef4444",          // Red
+            "Adult Specific": "#dc2626",      // Dark Red
+            "Postnatal Peak": "#3b82f6",      // Blue
+            "Postnatal Specific": "#2563eb",  // Dark Blue
+            "Stable": "#94a3b8",              // Grey
+            "Stable/Low Var": "#94a3b8",      // Grey
+            "U-Shape (E+A)": "#f59e0b",       // Orange
+            "Complex/Other": "#8b5cf6",       // Purple
+            "Other": "#8b5cf6",               // Purple
+            "default": "#6366f1"              // Indigo
+        };
+
+        function getCatColor(cat) {
+            return catColors[cat] || catColors["default"];
+        }
+
+        Papa.parse(GITHUB_URL, {
+            download: true, header: true, dynamicTyping: true, skipEmptyLines: true,
+            complete: function(results) {
+                tfData = results.data.filter(d => d.TF);
+                document.getElementById('loadingMsg').classList.add('hidden');
+                init();
+            }
+        });
+
+        function init() {
+            const list = document.getElementById('tfList');
+            tfData.forEach(row => {
+                const opt = document.createElement('option');
+                opt.value = row.TF;
+                list.appendChild(opt);
+            });
+            createHeatmap();
+            // Start with one example
+            addTF("RARG","NR5A2","NR2F1");
+        }
+
+        document.getElementById('tfSearch').addEventListener('input', (e) => {
+            const val = e.target.value.trim().toUpperCase();
+            const found = tfData.find(d => String(d.TF).toUpperCase() === val);
+            if (found && !selectedTFs.find(s => s.TF === found.TF)) {
+                addTF(found.TF);
+                e.target.value = ""; // Clear search
+            }
+        });
+
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            selectedTFs = [];
+            updateUI();
+        });
+
+        function addTF(name) {
+            const record = tfData.find(d => d.TF === name);
+            if (record) {
+                selectedTFs.push(record);
+                updateUI();
+            }
+        }
+
+        function removeTF(name) {
+            selectedTFs = selectedTFs.filter(t => t.TF !== name);
+            updateUI();
+        }
+
+        function updateUI() {
+            updateChips();
+            updateChart();
+            updateTable();
+        }
+
+        function updateChips() {
+            const container = document.getElementById('selectedChips');
+            container.innerHTML = "";
+            selectedTFs.forEach(t => {
+                const chip = document.createElement('div');
+                chip.className = `flex items-center gap-2 px-3 py-1 rounded-full text-white font-bold text-sm shadow-sm`;
+                chip.style.backgroundColor = getCatColor(t.Category);
+                chip.innerHTML = `${t.TF} <button onclick="removeTF('${t.TF}')" class="hover:text-black">×</button>`;
+                container.appendChild(chip);
+            });
+        }
+
+        function updateChart() {
+            const ctx = document.getElementById('lineChart').getContext('2d');
+            if (chart) chart.destroy();
+
+            const datasets = selectedTFs.map(t => ({
+                label: t.TF,
+                data: allStages.map(s => t[s]),
+                borderColor: getCatColor(t.Category),
+                backgroundColor: 'transparent',
+                borderWidth: 4,
+                tension: 0.3,
+                pointRadius: 5,
+                pointHoverRadius: 8
+            }));
+
+            chart = new Chart(ctx, {
+                type: 'line',
+                data: { labels: allStages, datasets: datasets },
+                options: { 
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, font: { weight: 'bold' } } } },
+                    scales: { y: { title: { display: true, text: 'Z-Score' } } }
+                }
+            });
+        }
+
+        function updateTable() {
+            const body = document.getElementById('metricsTableBody');
+            body.innerHTML = "";
+            selectedTFs.forEach(t => {
+                const embSum = embStages.reduce((s, st) => s + (parseFloat(t[st]) || 0), 0);
+                const embAvg = embSum / embStages.length;
+                const delta = embAvg - (parseFloat(t.Adult) || 0);
+                
+                const row = `
+                    <tr class="border-b border-slate-50">
+                        <td class="py-3 font-black text-indigo-600">${t.TF}</td>
+                        <td class="py-3"><span class="px-2 py-1 rounded text-[10px] text-white" style="background:${getCatColor(t.Category)}">${t.Category}</span></td>
+                        <td class="py-3 text-right font-bold ${delta >= 0 ? 'text-green-600' : 'text-red-500'}">${delta.toFixed(2)}</td>
+                    </tr>
+                `;
+                body.insertAdjacentHTML('beforeend', row);
+            });
+        }
+
+        function createHeatmap() {
+            const subset = tfData.slice(0, 150);
+            const zValues = subset.map(row => allStages.map(s => row[s]));
+            Plotly.newPlot('heatmap', [{
+                z: zValues, x: allStages, y: subset.map(d => d.TF),
+                type: 'heatmap', colorscale: [[0, '#ef4444'], [0.5, '#ffffff'], [1, '#10b981']], zmid: 0
+            }], { margin: { t: 10, b: 40, l: 100, r: 10 } }, {displayModeBar: false});
+        }
+    </script>
+</body>
+</html>
